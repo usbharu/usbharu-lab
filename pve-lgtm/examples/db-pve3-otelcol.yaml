@@ -20,8 +20,10 @@ receivers:
     multiline:
       line_start_pattern: '^\d{4}-\d{2}-\d{2} '
     operators:
+      # (?s) は複数行エントリ用。PostgreSQL は STATEMENT / 継続行を
+      # 1 レコードにまとめるため、. が改行を跨げないと parse に失敗する。
       - type: regex_parser
-        regex: '^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ \S+) \[(?P<pid>\d+)\] (?:(?P<user>\S*)@(?P<database>\S*) )?(?P<level>[A-Z]+):\s+(?P<message>.*)$'
+        regex: '(?s)^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ \S+) \[(?P<pid>\d+)\] (?:(?P<user>\S*)@(?P<database>\S*) )?(?P<level>[A-Z]+):\s+(?P<message>.*)$'
         parse_from: body
         parse_to: attributes
         on_error: send

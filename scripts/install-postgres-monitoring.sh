@@ -45,8 +45,11 @@ echo "configuring the exporter ..."
 ssh "$DB_HOST" "sudo -n bash -lc '
   . $EXPORTER_ENV
   umask 077
+  # PG17 で checkpoints_* が pg_stat_bgwriter から pg_stat_checkpointer へ移り、
+  # postgres_exporter 0.15.0 の stat_bgwriter collector は毎回 ERROR を出すので切る。
   cat > /etc/default/prometheus-postgres-exporter <<EOF
 DATA_SOURCE_NAME=\"postgresql://postgres_exporter:\$PG_EXPORTER_PASSWORD@127.0.0.1:5434/ocms?sslmode=disable\"
+ARGS=--no-collector.stat_bgwriter
 EOF
   chmod 600 /etc/default/prometheus-postgres-exporter
   systemctl enable --now prometheus-postgres-exporter

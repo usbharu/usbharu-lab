@@ -167,6 +167,13 @@ LXC 200 の Collector に `192.168.1.253:9187` の scrape を追加するため�
 scripts/apply-lgtm-collector.sh
 ```
 
+exporter は `ARGS=--no-collector.stat_bgwriter` で起動している。PostgreSQL 17 で
+`checkpoints_*` などの列が `pg_stat_bgwriter` から `pg_stat_checkpointer` へ移り、
+同梱の 0.15.0 の stat_bgwriter collector が 30 秒ごとに
+`column "checkpoints_timed" does not exist` を出すため止めている。collector を
+戻すには、PG17 対応の exporter（0.16 以降）へ上げてから `ARGS` を外す。
+`pg_stat_checkpointer` のメトリクスは現状取得していない（アラート・ダッシュボードでは未使用）。
+
 ### 7. ZFS scrub（pve3）
 
 ```sh
