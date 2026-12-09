@@ -2,5 +2,19 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "Group OCMS app and runtime images so stacks/ocms and ocms-worker stay on the same version",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/usbharu/ocms",
+        "ghcr.io/usbharu/ocms-runtime"
+      ],
+      "groupName": "ocms",
+      "separateMajorMinor": false
+    }
   ]
 }
