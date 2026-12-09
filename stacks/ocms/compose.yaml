@@ -1,7 +1,7 @@
 name: ocms
 services:
   catalog:
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: unless-stopped
     init: true
@@ -39,7 +39,7 @@ services:
     networks:
       default: {}
   transfer:
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: unless-stopped
     init: true
@@ -85,7 +85,7 @@ services:
     networks:
       default: {}
   search:
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: unless-stopped
     init: true
@@ -161,7 +161,7 @@ services:
     networks:
       default: {}
   worker:
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: unless-stopped
     init: true
@@ -213,7 +213,7 @@ services:
   bff:
     labels:
       dev.usbharu.gitops.repository: https://github.com/usbharu/usbharu-lab
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: unless-stopped
     init: true
@@ -259,7 +259,7 @@ services:
     networks:
       default: {}
   migrate:
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: 'no'
     init: true
