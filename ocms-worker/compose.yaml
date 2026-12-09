@@ -38,7 +38,7 @@ services:
     networks:
       default: {}
   worker:
-    image: ghcr.io/usbharu/ocms:v0.14.1
+    image: ghcr.io/usbharu/ocms:v0.15.0
     pull_policy: missing
     restart: unless-stopped
     init: true
