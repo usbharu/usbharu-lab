@@ -8,7 +8,7 @@
 name: ocms-worker
 services:
   runtime:
-    image: ghcr.io/usbharu/ocms-runtime:v0.14.1-cpu
+    image: ghcr.io/usbharu/ocms-runtime:v0.15.0-cpu
     pull_policy: missing
     environment:
       DEPLOYMENT_ENVIRONMENT: production

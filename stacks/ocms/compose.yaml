@@ -128,7 +128,7 @@ services:
     networks:
       default: {}
   runtime:
-    image: ghcr.io/usbharu/ocms-runtime:v0.14.1-cpu
+    image: ghcr.io/usbharu/ocms-runtime:v0.15.0-cpu
     pull_policy: missing
     environment:
       DEPLOYMENT_ENVIRONMENT: production
@@ -279,7 +279,7 @@ services:
       MIGRATIONS_DIR: /app/migrations
     mem_limit: 128m
   recommender:
-    image: ghcr.io/usbharu/ocms-runtime:v0.14.1-cpu
+    image: ghcr.io/usbharu/ocms-runtime:v0.15.0-cpu
     command:
     - uvicorn
     - recommendation_server:app
