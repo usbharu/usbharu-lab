@@ -289,7 +289,7 @@ Discord 連携の埋め込みタイトルに付くリンクはレシーバー実
 `execErrState` は全ルール `Alerting`。2026-11-27 時点で 99 ルール。
 `10-*.yaml` 〜 `19-*.yaml` が既存、`20-*.yaml` 〜 `26-*.yaml` が今回追加した
 PostgreSQL、GitOps、Grafana 改ざん検知、canary、R2、ZFS scrub、oCIS コンテナの
-ルール。
+ルール。`27-*.yaml` は不正アクセス検知（oCIS の認証失敗・401 集中）。
 
 <a id="targets"></a>
 
@@ -623,6 +623,39 @@ Docker socket を read-only でマウントする。`container_state_status`、
 `container_restarts`、`container_uptime` を Mimir に送る。
 コンテナ名は `ocis` を対象にする。
 
+<a id="ocis-auth"></a>
+
+### #163 不正アクセス検知（oCIS）
+
+| ルール (UID) | severity | for | 条件 | NoData |
+| --- | --- | --- | --- | --- |
+| `OcisAuthFailures` (`ocis-auth-failures`) | warning | 5m | `{service_name="ocis"} \|= "failed to authenticate request"` が 5 分で 20 件超 | OK |
+| `OcisUnauthorizedBurst` (`ocis-unauthorized-burst`) | warning | 10m | 同一 `remote_addr` の 401 が 5 分で 50 件超（`topk(1)`） | OK |
+
+oCIS は Cloudflare Tunnel 経由で外部公開しているため、Basic 認証の総当たりと
+401 の集中をログから検知する。どちらも「失敗 0 件 = 正常」なので
+`noDataState: OK`。`ocis_proxy_requests_total` には status ラベルが無いので、
+必ず Loki の access-log を使う（Mimir では作れない）。
+
+しきい値の根拠（2026-12 時点の実測）:
+
+- `failed to authenticate request`: 7 日間で 0〜3 件/5 分。12/7 の事故では
+  09:00〜11:00 UTC に集中して 5 分あたり最大 130 件相当。
+- access-log の `status=401`: 常時 401 を返す正規クライアント（`/index.php/204` の
+  ポーリング）が約 3 件/5 分。送信元を問わず単発の最大は 32 件/5 分なので、
+  50 件を誤検知の下限とした。
+
+発火したときの見方:
+
+1. journal-logs ダッシュボードで `{service_name="ocis"} |= "failed to authenticate request"`
+   を引き、`user:` と `path:` を見る。
+2. `user: admin` でパスが実在のスペース（`/dav/spaces/<space-id>/...`）なら、
+   総当たりではなく**資格情報が壊れたクライアント**。12/7 の 3,119 件は
+   3,116 件がこれで、実際の授業・プロジェクトのツリーを延々と再試行していた。
+   そのクライアントの設定（パスワード変更後のだめ込み）を直す。
+3. ランダムなユーザー名で `/index.php/apps/oauth2/api/v1/token` などを叩いていれば
+   Nextcloud/ownCloud 系のスキャナ。実害は無いが、Cloudflare 側の WAF ルール追加を検討する。
+
 ## 導入直後に発火するアラート
 
 2026-11-27 時点の実データでは、次のルールが導入直後に発火する。
@@ -678,6 +711,8 @@ retry は約 70 件であり、平常時にこの 2 つが発火することは�
 | #153 | `zpool scrub` を止める / テスト用エラーを注入 | `PveZfsScrubStale` / `PveZfsScrubErrors` | 中。実プールを壊さない |
 | #160 | `docker stop ocis` | `OcisContainerDown` が 2 分以内 | 中。oCIS が止まる |
 | #160 | `docker restart ocis` | `OcisContainerRestarting` | 中。短時間停止 |
+| #163 | oCIS に `curl -u admin:wrong ...` を 30 回（172.19.0.2:9200 直） | `OcisAuthFailures` が 7 分以内（for 5m） | 低。ログが 30 行増えるだけ |
+| #163 | 同じ送信元から 401 を 50 回以上返させる | `OcisUnauthorizedBurst` が 12 分以内（for 10m） | 低 |
 
 PVE ホスト、Mimir、Tempo の停止など影響の大きいテストは、別のメンテナンス枠で行う。
 ルールのクエリと閾値は Grafana のルールプレビューで確認できる。

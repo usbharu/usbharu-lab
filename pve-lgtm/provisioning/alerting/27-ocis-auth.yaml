@@ -1,0 +1,123 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: ocis-auth
+    folder: Alerts
+    interval: 1m
+    rules:
+      - uid: ocis-auth-failures
+        title: OcisAuthFailures
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: loki
+            queryType: instant
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: 'sum(count_over_time({service_name="ocis"} |= "failed to authenticate request" [5m]))'
+              instant: true
+              intervalMs: 1000
+              legendFormat: __auto
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 20
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Alerting
+        for: 5m
+        annotations:
+          summary: 'oCIS への認証失敗が 5 分で {{ $value }} 件あります'
+          description: 'Basic 認証の失敗（failed to authenticate request）を 5 分窓で数えています。通常は 0〜数件です。20 件を超えたら総当たりか、資格情報が壊れたクライアントを疑ってください。失敗したユーザー名とパスは journal-logs ダッシュボードの {service_name="ocis"} |= "failed to authenticate request" で確認できます。'
+          runbook_url: 'https://github.com/usbharu/usbharu-lab/blob/komodo/pve-lgtm/ALERTING.md#ocis-auth'
+          dashboard_uid: journal-logs
+        labels:
+          severity: warning
+          category: security
+          issue: '163'
+      - uid: ocis-unauthorized-burst
+        title: OcisUnauthorizedBurst
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: loki
+            queryType: instant
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: >-
+                topk(1, sum by (remote_addr) (count_over_time({service_name="ocis"} | json | __error__="" | status=401 [5m])))
+              instant: true
+              intervalMs: 1000
+              legendFormat: __auto
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 50
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Alerting
+        for: 10m
+        annotations:
+          summary: 'oCIS が同じ送信元 {{ $labels.remote_addr }} に 401 を 5 分で {{ $value }} 回返しています'
+          description: 'access-log の status=401 を送信元 IP ごとに数えています。通常は正規クライアントのトークン切れで数件/5 分です。50 件を超えたら、その IP が総当たり・スキャンしていないか確認してください。'
+          runbook_url: 'https://github.com/usbharu/usbharu-lab/blob/komodo/pve-lgtm/ALERTING.md#ocis-auth'
+          dashboard_uid: journal-logs
+        labels:
+          severity: warning
+          category: security
+          issue: '163'
