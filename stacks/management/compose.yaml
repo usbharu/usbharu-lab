@@ -14,7 +14,7 @@ services:
     labels:
       komodo.skip: ''
   core:
-    image: ghcr.io/moghtech/komodo-core:2.3.4
+    image: ghcr.io/moghtech/komodo-core:2.4.0
     restart: unless-stopped
     init: true
     mem_limit: 256m
