@@ -118,8 +118,8 @@ machine-id をそのまま使うと DHCP が同じ IP を返すため、初回�
 `/etc/machine-id` と DUID を作り直し、cloud-init で静的 IP を設定している。
 ディスクは ZFS RAIDZ2 の `hdd-vm`、cloud-init ディスクは `local-lvm` に置く。
 
-`vm-123` は Tailscale に参加しており、`100.93.40.27`（`vm-123.tail7d459.ts.net`）で
-`ssh ubuntu@100.93.40.27` できる。RAM は 31 GiB なので、`db-pve3`・`ocms-pve3`・
+`vm-123` は Tailscale に参加しており、`tailscale up --ssh` を有効にしてある。
+`100.93.40.27`（`vm-123.tail7d459.ts.net`）へ `ssh ubuntu@100.93.40.27` で入れる。RAM は 31 GiB なので、`db-pve3`・`ocms-pve3`・
 `vm-123` の稼働中（24 GiB）に 20 GiB の `dcs` は同時起動できない。
 
 `db-pve3` は PostgreSQL 17 をネイティブで動かす。PGDG の
