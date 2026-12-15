@@ -111,11 +111,16 @@ pvesm add dir hdd-backup --path /hdd/backup --content backup,iso --prune-backups
 | 121 | `db-pve3` | 共有 PostgreSQL 17（OCMS と今後の DB） | 2 vCPU | 4 GiB | 64 GiB（`hdd-vm`） | `192.168.1.253/24` |
 | 122 | `ocms-pve3` | OCMS（catalog / transfer / search / runtime / worker / recommender / bff） | 4 vCPU | 5 GiB | 80 GiB（`hdd-vm`） | `192.168.1.254/24` |
 | 120 | `dcs` | DCS World サーバー | 8 vCPU | 20 GiB | 200 GiB（`local-lvm`） | `192.168.1.252/24` |
+| 123 | `vm-123` | 汎用 Ubuntu 24.04（Tailscale 接続用） | 8 vCPU | 12 GiB | 120 GiB（`hdd-vm`） | `192.168.1.245/24` |
 
-121 と 122 は Ubuntu 24.04 の cloud image から作成した。cloud image の
+121、122、123 は Ubuntu 24.04 の cloud image から作成した。cloud image の
 machine-id をそのまま使うと DHCP が同じ IP を返すため、初回起動後に
 `/etc/machine-id` と DUID を作り直し、cloud-init で静的 IP を設定している。
 ディスクは ZFS RAIDZ2 の `hdd-vm`、cloud-init ディスクは `local-lvm` に置く。
+
+`vm-123` は Tailscale に参加しており、`100.93.40.27`（`vm-123.tail7d459.ts.net`）で
+`ssh ubuntu@100.93.40.27` できる。RAM は 31 GiB なので、`db-pve3`・`ocms-pve3`・
+`vm-123` の稼働中（24 GiB）に 20 GiB の `dcs` は同時起動できない。
 
 `db-pve3` は PostgreSQL 17 をネイティブで動かす。PGDG の
 `postgresql-17`・`postgresql-17-pgvector` と Groonga リポジトリの
