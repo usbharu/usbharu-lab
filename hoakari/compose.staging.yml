@@ -138,7 +138,7 @@ services:
 
   # ---------------------------------------------------------------- nats
   nats:
-    image: nats:2-alpine@sha256:7ae34c25dfd6fe2e01c6483eabef20d796690fdcac6c4d94ca780a6cf9877fde
+    image: nats:2-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     command: ["-js", "-sd", "/data", "-m", "8222"]
     restart: unless-stopped
     volumes:
