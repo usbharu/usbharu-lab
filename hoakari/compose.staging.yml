@@ -87,7 +87,7 @@ services:
 
   # ---------------------------------------------------------------- observability
   alloy:
-    image: grafana/alloy:v1.22.1
+    image: grafana/alloy:v1.23.0
     pull_policy: missing
     restart: unless-stopped
     init: true
