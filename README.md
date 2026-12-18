@@ -36,6 +36,8 @@ OCMSはServer `ocms-pve3`、PostgreSQLはServer `db-pve3` 上で動く。`ocms-u
 
 OCMSはGitHub Actionsが公開する`ghcr.io/usbharu/ocms:v0.13.2`と`ghcr.io/usbharu/ocms-runtime:v0.13.2-cpu`を指定する。Release公開とpublish成功を確認してからComposeのタグを更新し、pushする。タグの変更でKomodoがpull・デプロイする。ソースのビルドは行わない。モデルはRuntimeの初回推論時に取得する。
 
+外部アップロードAPI（ブラウザ拡張機能など向けのBearer認証）を使う場合は、`/etc/komodo/stacks/management/ocms.env`に`OIDC_API_AUDIENCE=https://ocms.usbharu.dev/api`を設定する。Pocket IDでは同じResource URIのAPIと`uploads:write`権限を作成し、Public Clientをユーザー代理利用で許可する。ブラウザ拡張機能から利用する場合は、その拡張機能IDのoriginを`CORS_ALLOWED_ORIGINS`へ設定する。未設定の場合Bearer認証は無効のままで、従来のCookieセッション認証だけを提供する。
+
 RuntimeはONNXに統一したGHCR CPU版を使用する。旧`OCMS_RUNTIME_IMAGE=ocms-runtime:local`による置き換えは廃止した。既存の`ocms_models`ボリュームは保持し、新しいモデルのキャッシュにも使う。CL Tagger v2の読み込みに合わせてRuntimeのメモリ上限は4 GiB、OCMS VMは8 GiBとし、Catalog/Search/Recommenderは512 MiBとする。推論の初回取得と処理には時間がかかる場合がある。
 
 ## Workerの並列処理
