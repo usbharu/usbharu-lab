@@ -1,0 +1,8 @@
+# ocms-ubuntu の既存 /etc/wireguard/wg0.conf に追記する [Peer] の例
+# （vps/setup-ocms-ubuntu.sh が既存設定をバックアップして追記し、wg set で即時反映する）
+# 実際の IP・鍵はホスト上でのみ管理し、Git には置かない。
+
+[Peer]
+# tolo staging vm-123
+PublicKey = <VM_PUBLIC_KEY>
+AllowedIPs = <VM_WG_IP>/32

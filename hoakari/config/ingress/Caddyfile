@@ -1,0 +1,37 @@
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	@auth host auth.tolo.usbharu.dev
+	handle @auth {
+		reverse_proxy tolo-idp:8080 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	@api host api.tolo.usbharu.dev
+	handle @api {
+		reverse_proxy service-gateway:8080 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	@signaling host signaling.tolo.usbharu.dev
+	handle @signaling {
+		reverse_proxy edge-bridge:8787 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+}

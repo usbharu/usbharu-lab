@@ -1,0 +1,16 @@
+# Runtime secrets and caches for the hoakari kit must never be committed.
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.token
+npm-token
+secrets.env
+settings.env
+bot.env
+seed-users.json
+firebase-credentials.json
+__pycache__/
+*.pyc
+*.log

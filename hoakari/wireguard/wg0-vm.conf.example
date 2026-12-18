@@ -1,0 +1,15 @@
+# vm-123 (/etc/wireguard/wg0.conf) — ocms-ubuntu の既存 wg0 に参加する設定例
+# 鍵は wg genkey | tee /dev/stderr | wg pubkey で作成し、公開鍵を ocms-ubuntu の
+# /etc/wireguard/wg0.conf の [Peer] に登録する（vps/setup-ocms-ubuntu.sh が行う）。
+# chmod 600 で保存し、wg-quick@wg0 を enable する。
+# 実際の IP・鍵はホスト上でのみ管理し、Git には置かない。
+
+[Interface]
+Address = <VM_WG_IP>/32
+PrivateKey = <VM_PRIVATE_KEY>
+
+[Peer]
+PublicKey = <OCMS_UBUNTU_WG_PUBLIC_KEY>
+Endpoint = <OCMS_UBUNTU_PUBLIC_IP>:51820
+AllowedIPs = <OCMS_UBUNTU_WG_IP>/32
+PersistentKeepalive = 25

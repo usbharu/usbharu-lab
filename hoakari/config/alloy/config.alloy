@@ -1,0 +1,255 @@
+logging {
+  level = "warn"
+  format = "json"
+}
+
+// TOLO staging on vm-123 -> PVE LGTM central OTel Collector.
+// endpoint is rendered from TOLO_LGTM_OTLP_ENDPOINT by scripts/deploy.sh.
+// Metrics / logs / traces are sent over OTLP/HTTP to the central collector.
+otelcol.exporter.otlphttp "pve_lgtm" {
+  client {
+    endpoint = "__TOLO_LGTM_OTLP_ENDPOINT__"
+    compression = "gzip"
+  }
+  sending_queue {
+    enabled = true
+    num_consumers = 2
+    queue_size = 128
+  }
+  retry_on_failure {
+    enabled = true
+    initial_interval = "5s"
+    max_interval = "30s"
+    max_elapsed_time = "5m"
+  }
+}
+
+otelcol.processor.batch "pve_lgtm" {
+  timeout = "5s"
+  send_batch_size = 512
+  send_batch_max_size = 1024
+  output {
+    metrics = [otelcol.exporter.otlphttp.pve_lgtm.input]
+    logs = [otelcol.exporter.otlphttp.pve_lgtm.input]
+    traces = [otelcol.exporter.otlphttp.pve_lgtm.input]
+  }
+}
+
+otelcol.processor.transform "identity" {
+  error_mode = "ignore"
+  metric_statements {
+    context = "datapoint"
+    statements = [
+      `set(attributes["lab_host"], "vm-123")`,
+      `set(resource.attributes["host.name"], "vm-123")`,
+      `set(resource.attributes["service.namespace"], "tolo-staging")`,
+    ]
+  }
+  log_statements {
+    context = "log"
+    statements = [
+      `set(resource.attributes["host.name"], "vm-123")`,
+      `set(resource.attributes["service.namespace"], "tolo-staging")`,
+      `set(resource.attributes["service.name"], attributes["service_name"]) where attributes["service_name"] != nil`,
+    ]
+  }
+  trace_statements {
+    context = "span"
+    statements = [
+      `set(resource.attributes["host.name"], "vm-123")`,
+      `set(resource.attributes["service.namespace"], "tolo-staging")`,
+    ]
+  }
+  output {
+    metrics = [otelcol.processor.batch.pve_lgtm.input]
+    logs = [otelcol.processor.batch.pve_lgtm.input]
+    traces = [otelcol.processor.batch.pve_lgtm.input]
+  }
+}
+
+otelcol.processor.memory_limiter "ingest" {
+  check_interval = "1s"
+  limit = "320MiB"
+  spike_limit = "64MiB"
+  output {
+    metrics = [otelcol.processor.transform.identity.input]
+    logs = [otelcol.processor.transform.identity.input]
+    traces = [otelcol.processor.transform.identity.input]
+  }
+}
+
+// TOLO services send OTLP traces to alloy:4318 (not published on the host).
+otelcol.receiver.otlp "tolo" {
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    metrics = [otelcol.processor.memory_limiter.ingest.input]
+    logs = [otelcol.processor.memory_limiter.ingest.input]
+    traces = [otelcol.processor.memory_limiter.ingest.input]
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Host metrics (Ubuntu)
+// ---------------------------------------------------------------------------
+prometheus.exporter.unix "host" {
+  rootfs_path = "/rootfs"
+  procfs_path = "/host/proc"
+  sysfs_path = "/sys"
+  set_collectors = ["cpu", "loadavg", "meminfo", "filesystem", "diskstats", "netdev", "pressure", "stat", "time", "uname"]
+  filesystem {
+    mount_points_exclude = "^/(dev|proc|sys|run|var/lib/docker/.+)($|/)"
+    fs_types_exclude = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|mqueue|nsfs|overlay|proc|pstore|securityfs|sysfs|tracefs)$"
+  }
+}
+
+prometheus.scrape "host" {
+  targets = prometheus.exporter.unix.host.targets
+  job_name = "integrations/node_exporter"
+  scrape_interval = "30s"
+  forward_to = [prometheus.relabel.host.receiver]
+}
+
+prometheus.relabel "host" {
+  rule {
+    source_labels = ["__name__"]
+    action = "keep"
+    regex = "node_cpu_seconds_total|node_memory_(MemAvailable|MemTotal|SwapTotal|SwapFree)_bytes|node_filesystem_(avail|size)_bytes|node_pressure_(cpu|io|memory)_waiting_seconds_total|node_load1|node_disk_(read|written)_bytes_total|node_network_receive_bytes_total|node_network_transmit_bytes_total|up"
+  }
+  rule {
+    target_label = "instance"
+    replacement = "vm-123"
+  }
+  forward_to = [otelcol.receiver.prometheus.infrastructure.receiver]
+}
+
+// ---------------------------------------------------------------------------
+// Docker container metrics (cAdvisor)
+// ---------------------------------------------------------------------------
+prometheus.exporter.cadvisor "docker" {
+  docker_only = true
+  docker_host = "unix:///var/run/docker.sock"
+  store_container_labels = false
+  allowlisted_container_labels = ["com.docker.compose.project", "com.docker.compose.service"]
+  enabled_metrics = ["cpu", "memory", "network", "diskIO", "disk", "process"]
+  storage_duration = "2m"
+}
+
+prometheus.scrape "docker" {
+  targets = prometheus.exporter.cadvisor.docker.targets
+  job_name = "integrations/cadvisor"
+  scrape_interval = "30s"
+  forward_to = [prometheus.relabel.docker.receiver]
+}
+
+prometheus.relabel "docker" {
+  rule {
+    source_labels = ["__name__"]
+    action = "keep"
+    regex = "container_cpu_(usage_seconds|cfs_throttled_periods|cfs_periods)_total|container_memory_(working_set_bytes|usage_bytes|rss)|container_spec_memory_limit_bytes|container_network_(receive|transmit)_bytes_total|container_fs_(reads|writes)_bytes_total|container_start_time_seconds|container_last_seen|up"
+  }
+  rule {
+    source_labels = ["name"]
+    regex = "/?(.*)"
+    target_label = "container"
+    replacement = "$1"
+  }
+  rule {
+    source_labels = ["container_label_com_docker_compose_project"]
+    target_label = "compose_project"
+  }
+  rule {
+    source_labels = ["container_label_com_docker_compose_service"]
+    target_label = "compose_service"
+  }
+  rule {
+    action = "labeldrop"
+    regex = "container_label_.*"
+  }
+  forward_to = [otelcol.receiver.prometheus.infrastructure.receiver]
+}
+
+// ---------------------------------------------------------------------------
+// Alloy self metrics
+// ---------------------------------------------------------------------------
+prometheus.scrape "alloy" {
+  targets = [{"__address__" = "127.0.0.1:12345"}]
+  job_name = "alloy"
+  scrape_interval = "30s"
+  forward_to = [prometheus.relabel.alloy.receiver]
+}
+
+prometheus.relabel "alloy" {
+  rule {
+    source_labels = ["__name__"]
+    action = "keep"
+    regex = "otelcol_exporter_(sent|send_failed|enqueue_failed)_(metric_points|log_records|spans)(_total)?|otelcol_exporter_queue_(size|capacity)|up"
+  }
+  forward_to = [otelcol.receiver.prometheus.infrastructure.receiver]
+}
+
+otelcol.receiver.prometheus "infrastructure" {
+  output {
+    metrics = [otelcol.processor.memory_limiter.ingest.input]
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TOLO container logs
+// ---------------------------------------------------------------------------
+discovery.docker "tolo" {
+  host = "unix:///var/run/docker.sock"
+  refresh_interval = "30s"
+  filter {
+    name = "label"
+    values = ["com.docker.compose.project=hoakari-staging"]
+  }
+}
+
+discovery.relabel "tolo" {
+  targets = discovery.docker.tolo.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex = "alloy"
+    action = "drop"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label = "service_name"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label = "compose_project"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label = "compose_service"
+  }
+  rule {
+    target_label = "job"
+    replacement = "tolo-staging"
+  }
+}
+
+loki.source.docker "tolo" {
+  host = "unix:///var/run/docker.sock"
+  targets = discovery.relabel.tolo.output
+  forward_to = [otelcol.receiver.loki.infrastructure.receiver]
+}
+
+loki.source.journal "docker" {
+  matches = "_SYSTEMD_UNIT=docker.service"
+  max_age = "1h"
+  labels = {
+    service_name = "docker",
+    job = "docker",
+  }
+  forward_to = [otelcol.receiver.loki.infrastructure.receiver]
+}
+
+otelcol.receiver.loki "infrastructure" {
+  output {
+    logs = [otelcol.processor.memory_limiter.ingest.input]
+  }
+}

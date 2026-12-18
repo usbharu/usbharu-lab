@@ -1,0 +1,657 @@
+# TOLO staging compose (production-equivalent, no fake IdP / Firebase emulator)
+#
+# tolo-manifest (base + components/idp) の構成を Docker Compose に写したもの。
+# - アプリケーションイメージは scripts/build.sh が各リポジトリの指定コミットから
+#   本番ターゲットでローカルビルドし、 deploy.env の TOLO_*_IMAGE で渡す
+# - サードパーティイメージは tolo-manifest と同じタグ + digest に固定
+# - config 類は tolo-manifest の指定コミットから ${TOLO_MANIFEST_DIR} 経由でマウント
+# - Secret はホストの ${TOLO_SECRETS_DIR} (既定 /etc/hoakari/staging) に置く
+
+name: hoakari-staging
+
+x-app: &app
+  pull_policy: never
+  read_only: true
+  restart: unless-stopped
+  user: "65532:65532"
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-postgres: &postgres
+  image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+  read_only: true
+  restart: unless-stopped
+  tmpfs:
+    - /var/run/postgresql
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+    start_period: 120s
+
+services:
+  # ---------------------------------------------------------------- ingress
+  ingress:
+    image: caddy:2-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    restart: unless-stopped
+    ports:
+      - "${TOLO_WG_IP:?TOLO_WG_IP is required}:80:80"
+    volumes:
+      - ./config/ingress/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - web
+      - tolo-idp
+      - service-gateway
+      - edge-bridge
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+
+  # ---------------------------------------------------------------- gateway
+  service-gateway:
+    <<: *app
+    image: ${TOLO_SERVICE_GATEWAY_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-service-gateway
+      TOLO_GATEWAY_LISTENER_MODE: split
+      TOLO_GATEWAY_PUBLIC_PORT: "8080"
+      TOLO_GATEWAY_INTERNAL_PORT: "8090"
+      INTERNAL_JWT_ISSUER: service-gateway
+      INTERNAL_JWT_SIGNING_KEY_FILE: /etc/tolo/keys/signing-key.pem
+      INTERNAL_JWT_SIGNING_KEY_ID: dev-key-1
+      TOLO_GATEWAY_DESTINATIONS_FILE: /etc/tolo/gateway/destinations.json
+      TOLO_GATEWAY_PUBLIC_URL: https://${TOLO_RESOURCE_HOST:?}
+      IDP_ISSUER: ${TOLO_IDP_ISSUER:?}
+      IDP_AUDIENCE: backend-api
+      IDP_INTROSPECTION_CLIENT_ID: gateway-introspection
+      IDP_INTROSPECTION_CLIENT_SECRET_FILE: /etc/tolo/idp/introspection-client-secret
+    volumes:
+      - ${TOLO_SECRETS_DIR:?}/signing-key.pem:/etc/tolo/keys/signing-key.pem:ro
+      - ${TOLO_SECRETS_DIR:?}/introspection-client-secret:/etc/tolo/idp/introspection-client-secret:ro
+      - ${TOLO_MANIFEST_DIR:?}/base/service-gateway/destinations.json:/etc/tolo/gateway/destinations.json:ro
+
+  # ---------------------------------------------------------------- observability
+  alloy:
+    image: grafana/alloy:v1.22.1
+    pull_policy: missing
+    restart: unless-stopped
+    init: true
+    privileged: true
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+    environment:
+      GOMEMLIMIT: 384MiB
+    volumes:
+      - ${TOLO_ALLOY_CONFIG_FILE:?run scripts/deploy.sh first}:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+      - /:/rootfs:ro,rslave
+      - /proc:/host/proc:ro
+      - /sys:/sys:ro
+      - /var/run:/var/run:rw
+      - /var/lib/docker:/var/lib/docker:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+    ports:
+      - "127.0.0.1:12345:12345"
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/12345;
+          printf 'GET /-/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          IFS= read -r status <&3;
+          [[ "$$status" == *' 200 '* ]]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    mem_limit: 512m
+    memswap_limit: 768m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # ---------------------------------------------------------------- nats
+  nats:
+    image: nats:2-alpine@sha256:7ae34c25dfd6fe2e01c6483eabef20d796690fdcac6c4d94ca780a6cf9877fde
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    restart: unless-stopped
+    volumes:
+      - nats-data:/data
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:8222/healthz?js-enabled-only=true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  push-relay:
+    <<: *app
+    image: ${TOLO_PUSH_RELAY_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: jetstream-http-push
+      NATS_URL: nats://nats:4222
+      SUBSCRIPTIONS_FILE: /etc/jetstream-http-push/subscriptions.json
+    volumes:
+      - ${TOLO_MANIFEST_DIR:?}/base/push-relay/subscriptions.json:/etc/jetstream-http-push/subscriptions.json:ro
+    depends_on:
+      nats:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- tenant-management
+  tenant-management-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: tenant_management
+      POSTGRES_USER: tenant_management
+      POSTGRES_PASSWORD: ${TOLO_TM_DB_PASSWORD:?}
+    volumes:
+      - tenant-management-db-data:/var/lib/postgresql
+
+  tenant-management-migrate:
+    <<: *app
+    image: ${TOLO_TM_MIGRATE_IMAGE:?run scripts/build.sh first}
+    restart: "no"
+    command: ["-database", "postgres://tenant_management:${TOLO_TM_DB_PASSWORD:?}@tenant-management-db:5432/tenant_management?sslmode=disable", "up"]
+    depends_on:
+      tenant-management-db:
+        condition: service_healthy
+
+  tenant-management-seed:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    user: "70:70"
+    read_only: true
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        exec psql --set=ON_ERROR_STOP=1 \
+          --set=tenant_id="$$TOLO_TENANT_ID" \
+          --set=tenant_subdomain="$$TOLO_TENANT_SUBDOMAIN" \
+          --set=event_id="$$TOLO_EVENT_ID" \
+          --set=owner_sub="$$TOLO_OWNER_SUB" \
+          --file=/seed/tenant-management.sql \
+          "$$DATABASE_URL"
+    environment:
+      TOLO_TENANT_ID: ${TOLO_TENANT_ID:?}
+      TOLO_TENANT_SUBDOMAIN: ${TOLO_TENANT_SUBDOMAIN:?}
+      TOLO_EVENT_ID: ${TOLO_EVENT_ID:?}
+      TOLO_OWNER_SUB: ${TOLO_OWNER_SUB:?}
+      DATABASE_URL: postgres://tenant_management:${TOLO_TM_DB_PASSWORD:?}@tenant-management-db:5432/tenant_management?sslmode=disable
+      HOME: /tmp
+    volumes:
+      - ${TOLO_MANIFEST_DIR:?}/base/tenant-management/tenant-management.sql:/seed/tenant-management.sql:ro
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      tenant-management-migrate:
+        condition: service_completed_successfully
+
+  tenant-management:
+    <<: *app
+    image: ${TOLO_TM_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-tenant-management
+      DATABASE_URL: postgres://tenant_management:${TOLO_TM_DB_PASSWORD:?}@tenant-management-db:5432/tenant_management?sslmode=disable
+      INTERNAL_JWKS_URL: http://service-gateway:8080/.well-known/jwks.json
+    depends_on:
+      tenant-management-seed:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+
+  # ---------------------------------------------------------------- graph-authoring
+  graph-authoring-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: graph_authoring
+      POSTGRES_USER: graph_authoring
+      POSTGRES_PASSWORD: ${TOLO_GA_DB_PASSWORD:?}
+    volumes:
+      - graph-authoring-db-data:/var/lib/postgresql
+
+  graph-authoring-migrate:
+    <<: *app
+    image: ${TOLO_GA_MIGRATE_IMAGE:?run scripts/build.sh first}
+    restart: "no"
+    command: ["-database", "postgres://graph_authoring:${TOLO_GA_DB_PASSWORD:?}@graph-authoring-db:5432/graph_authoring?sslmode=disable", "up"]
+    depends_on:
+      graph-authoring-db:
+        condition: service_healthy
+
+  graph-authoring:
+    <<: *app
+    image: ${TOLO_GA_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-graph-authoring
+      DATABASE_URL: postgres://graph_authoring:${TOLO_GA_DB_PASSWORD:?}@graph-authoring-db:5432/graph_authoring?sslmode=disable
+      INTERNAL_JWKS_URL: http://service-gateway:8080/.well-known/jwks.json
+      TENANT_MANAGEMENT_URL: http://service-gateway:8090
+      TOLO_GRAPH_MAX_NODES: "60"
+      TOLO_GRAPH_MAX_EDGES: "150"
+    depends_on:
+      graph-authoring-migrate:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+
+  # ---------------------------------------------------------------- observation
+  observation-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: observation
+      POSTGRES_USER: observation
+      POSTGRES_PASSWORD: ${TOLO_OBS_DB_PASSWORD:?}
+    volumes:
+      - observation-db-data:/var/lib/postgresql
+
+  observation-migrate:
+    <<: *app
+    image: ${TOLO_OBS_MIGRATE_IMAGE:?run scripts/build.sh first}
+    restart: "no"
+    command: ["-database", "postgres://observation:${TOLO_OBS_DB_PASSWORD:?}@observation-db:5432/observation?sslmode=disable", "up"]
+    depends_on:
+      observation-db:
+        condition: service_healthy
+
+  observation:
+    <<: *app
+    image: ${TOLO_OBS_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-observation
+      DATABASE_URL: postgres://observation:${TOLO_OBS_DB_PASSWORD:?}@observation-db:5432/observation?sslmode=disable
+      INTERNAL_JWKS_URL: http://service-gateway:8080/.well-known/jwks.json
+      GRAPH_AUTHORING_URL: http://service-gateway:8090
+      FLOW_CONTROL_URL: http://flow-control:8080
+      OPERATION_URL: http://service-gateway:8090
+      NATS_URL: nats://nats:4222
+    depends_on:
+      observation-migrate:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+      nats:
+        condition: service_healthy
+      push-relay:
+        condition: service_started
+      flow-control:
+        condition: service_started
+
+  # ---------------------------------------------------------------- operation
+  operation-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: operation
+      POSTGRES_USER: operation
+      POSTGRES_PASSWORD: ${TOLO_OP_DB_PASSWORD:?}
+    volumes:
+      - operation-db-data:/var/lib/postgresql
+
+  operation-migrate:
+    <<: *app
+    image: ${TOLO_OP_MIGRATE_IMAGE:?run scripts/build.sh first}
+    restart: "no"
+    command: ["-database", "postgres://operation:${TOLO_OP_DB_PASSWORD:?}@operation-db:5432/operation?sslmode=disable", "up"]
+    depends_on:
+      operation-db:
+        condition: service_healthy
+
+  operation:
+    <<: *app
+    image: ${TOLO_OP_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-operation
+      DATABASE_URL: postgres://operation:${TOLO_OP_DB_PASSWORD:?}@operation-db:5432/operation?sslmode=disable
+      INTERNAL_JWKS_URL: http://service-gateway:8080/.well-known/jwks.json
+      NATS_URL: nats://nats:4222
+    depends_on:
+      operation-migrate:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+      nats:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- flow-control
+  flow-control:
+    <<: *app
+    image: ${TOLO_FLOW_IMAGE:?run scripts/build.sh first}
+    environment:
+      TOLO_GRAPH_MAX_NODES: "60"
+      TOLO_GRAPH_MAX_EDGES: "150"
+    tmpfs:
+      - /tmp
+
+  # ---------------------------------------------------------------- edge-bridge
+  edge-bridge:
+    <<: *app
+    image: ${TOLO_EDGE_BRIDGE_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-edge-bridge
+      SERVER_ADDR: ":8787"
+      IDP_ISSUER: ${TOLO_IDP_ISSUER:?}
+      IDP_AUDIENCE: backend-api
+      IDP_JWKS_URL: http://tolo-idp:8080/oauth2/jwks
+      CONSOLE_CLIENT_ID: console-ui
+      EDGE_CLIENT_ID: edge-page
+      FIRESTORE_PROJECT_ID: ${TOLO_FIREBASE_PROJECT_ID:?}
+      GOOGLE_APPLICATION_CREDENTIALS: /etc/hoakari/firebase/credentials.json
+    volumes:
+      - ${TOLO_SECRETS_DIR:?}/firebase-credentials.json:/etc/hoakari/firebase/credentials.json:ro
+    depends_on:
+      - tolo-idp
+
+  # ---------------------------------------------------------------- guest
+  guest-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: guest
+      POSTGRES_USER: guest
+      POSTGRES_PASSWORD: ${TOLO_GUEST_DB_PASSWORD:?}
+    volumes:
+      - guest-db-data:/var/lib/postgresql
+
+  guest-migrate:
+    <<: *app
+    image: ${TOLO_GUEST_MIGRATE_IMAGE:?run scripts/build.sh first}
+    restart: "no"
+    command: ["-database", "postgres://guest:${TOLO_GUEST_DB_PASSWORD:?}@guest-db:5432/guest?sslmode=disable", "up"]
+    depends_on:
+      guest-db:
+        condition: service_healthy
+
+  guest:
+    <<: *app
+    image: ${TOLO_GUEST_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-guest
+      DATABASE_URL: postgres://guest:${TOLO_GUEST_DB_PASSWORD:?}@guest-db:5432/guest?sslmode=disable
+      INTERNAL_JWKS_URL: http://service-gateway:8080/.well-known/jwks.json
+      OBSERVATION_URL: http://service-gateway:8090
+      OPERATION_URL: http://service-gateway:8090
+      GRAPH_AUTHORING_URL: http://service-gateway:8090
+    depends_on:
+      guest-migrate:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+
+  # ---------------------------------------------------------------- realtime
+  realtime-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: realtime
+      POSTGRES_USER: realtime
+      POSTGRES_PASSWORD: ${TOLO_RT_DB_PASSWORD:?}
+    volumes:
+      - realtime-db-data:/var/lib/postgresql
+
+  realtime-migrate:
+    <<: *app
+    image: ${TOLO_RT_MIGRATE_IMAGE:?run scripts/build.sh first}
+    restart: "no"
+    command: ["-database", "postgres://realtime:${TOLO_RT_DB_PASSWORD:?}@realtime-db:5432/realtime?sslmode=disable", "up"]
+    depends_on:
+      realtime-db:
+        condition: service_healthy
+
+  realtime:
+    <<: *app
+    image: ${TOLO_RT_IMAGE:?run scripts/build.sh first}
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-realtime
+      DATABASE_URL: postgres://realtime:${TOLO_RT_DB_PASSWORD:?}@realtime-db:5432/realtime?sslmode=disable
+      INTERNAL_JWKS_URL: http://service-gateway:8080/.well-known/jwks.json
+      FIRESTORE_PROJECT_ID: ${TOLO_FIREBASE_PROJECT_ID:?}
+      GOOGLE_APPLICATION_CREDENTIALS: /etc/hoakari/firebase/credentials.json
+    volumes:
+      - ${TOLO_SECRETS_DIR:?}/firebase-credentials.json:/etc/hoakari/firebase/credentials.json:ro
+    depends_on:
+      realtime-migrate:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+
+  # ---------------------------------------------------------------- web-auth
+  web-auth-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: tolo_web_auth
+      POSTGRES_USER: tolo_web_auth
+      POSTGRES_PASSWORD: ${TOLO_WEB_AUTH_DB_PASSWORD:?}
+    volumes:
+      - web-auth-db-data:/var/lib/postgresql
+
+  web-auth-schema:
+    image: ${TOLO_WEB_IMAGE:?run scripts/build.sh first}
+    pull_policy: never
+    user: "0:0"
+    read_only: true
+    restart: "no"
+    network_mode: none
+    command: ["cp", "-R", "/app/db/migrations/.", "/migrations"]
+    volumes:
+      - web-auth-migrations:/migrations
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  web-auth-migrate:
+    image: migrate/migrate:v4.20.1@sha256:76cc2074cb6642631f34a898ced71e6aeaa6b1a4d78c4daa743275a22e0c5be7
+    read_only: true
+    restart: "no"
+    user: "65532:65532"
+    command: ["-path", "/migrations", "-database", "postgres://tolo_web_auth:${TOLO_WEB_AUTH_DB_PASSWORD:?}@web-auth-db:5432/tolo_web_auth?sslmode=disable", "up"]
+    volumes:
+      - web-auth-migrations:/migrations:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      web-auth-db:
+        condition: service_healthy
+      web-auth-schema:
+        condition: service_completed_successfully
+
+  # ---------------------------------------------------------------- tolo-idp
+  tolo-idp-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: tolo_idp
+      POSTGRES_USER: tolo_idp
+      POSTGRES_PASSWORD: ${TOLO_IDP_DB_PASSWORD:?}
+    volumes:
+      - tolo-idp-db-data:/var/lib/postgresql
+
+  tolo-idp-redis:
+    image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    user: "999:999"
+    read_only: true
+    restart: unless-stopped
+    tmpfs:
+      - /tmp
+      - /data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  tolo-idp:
+    <<: *app
+    image: ${TOLO_IDP_IMAGE:?run scripts/build.sh first}
+    environment:
+      SPRING_PROFILES_ACTIVE: production
+      TZ: UTC
+      SPRING_CONFIG_ADDITIONAL_LOCATION: file:/etc/tolo-idp/config/clients.yaml
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+      SPRING_DATASOURCE_URL: jdbc:postgresql://tolo-idp-db:5432/tolo_idp
+      SPRING_DATASOURCE_USERNAME: tolo_idp
+      SPRING_DATASOURCE_PASSWORD: ${TOLO_IDP_DB_PASSWORD:?}
+      TOLO_IDP_ISSUER: ${TOLO_IDP_ISSUER:?}
+      TOLO_WEB_ORIGIN: ${TOLO_WEB_ORIGIN:?}
+      TOLO_IDP_LOGIN_PAGE_URL: ${TOLO_WEB_ORIGIN:?}/login
+      TOLO_IDP_LOGIN_ERROR_PAGE_URL: ${TOLO_WEB_ORIGIN:?}/auth/error
+      TOLO_IDP_RATE_LIMIT_REDIS_URI: redis://tolo-idp-redis:6379
+      TOLO_IDP_RELATION_BASE_URL: http://tenant-management:8080
+      TOLO_IDP_JWK_PRIVATE_KEY_LOCATION: file:/etc/tolo-idp/jwk/private.pem
+      TOLO_IDP_SEED_ENABLED: "true"
+      TOLO_IDP_SEED_USERS_FILE: file:/etc/tolo-idp/seed/users.json
+      TOLO_IDP_CONSOLE_UI_CLIENT_SECRET: ${TOLO_IDP_CONSOLE_UI_CLIENT_SECRET:?}
+      TOLO_IDP_EDGE_PAGE_CLIENT_SECRET: ${TOLO_IDP_EDGE_PAGE_CLIENT_SECRET:?}
+      TOLO_IDP_OBSERVATION_CONNECTION_CLIENT_SECRET: ${TOLO_IDP_OBSERVATION_CONNECTION_CLIENT_SECRET:?}
+      TOLO_IDP_GATEWAY_INTROSPECTION_CLIENT_SECRET: ${TOLO_INTROSPECTION_CLIENT_SECRET:?}
+      TOLO_IDP_RESOURCE_ALLOWED_HOSTS: ${TOLO_RESOURCE_HOST:?}
+    volumes:
+      - ${TOLO_MANIFEST_DIR:?}/components/idp/clients.yaml:/etc/tolo-idp/config/clients.yaml:ro
+      - ${TOLO_SECRETS_DIR:?}/jwk-private-key.pem:/etc/tolo-idp/jwk/private.pem:ro
+      - ${TOLO_SECRETS_DIR:?}/seed-users.json:/etc/tolo-idp/seed/users.json:ro
+    tmpfs:
+      - /tmp
+    depends_on:
+      tolo-idp-db:
+        condition: service_healthy
+      tolo-idp-redis:
+        condition: service_healthy
+      tenant-management:
+        condition: service_started
+
+  # ---------------------------------------------------------------- web
+  web:
+    <<: *app
+    image: ${TOLO_WEB_IMAGE:?run scripts/build.sh first}
+    user: "1001:1001"
+    command: ["node", "server.js"]
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_SERVICE_NAME: tolo-web
+      NEXT_TELEMETRY_DISABLED: "1"
+      ROOT_DOMAIN: ${TOLO_ROOT_DOMAIN:?}
+      WEB_ORIGIN: ${TOLO_WEB_ORIGIN:?}
+      GATEWAY_URL: http://service-gateway:8080
+      SIGNALING_URL: http://edge-bridge:8787
+      SIGNALING_PUBLIC_URL: https://signaling.${TOLO_ROOT_DOMAIN:?}
+      OBSERVATION_API_MOCKING: disabled
+      TENANT_SUBDOMAIN_MOCKING: disabled
+      AUTH_MOCKING: disabled
+      AUTH_IDP_ISSUER: ${TOLO_IDP_ISSUER:?}
+      AUTH_RESOURCE_HOST: ${TOLO_RESOURCE_HOST:?}
+      AUTH_SECRET: ${TOLO_WEB_AUTH_SECRET:?}
+      AUTH_DATABASE_URL: postgres://tolo_web_auth:${TOLO_WEB_AUTH_DB_PASSWORD:?}@web-auth-db:5432/tolo_web_auth
+      AUTH_IDP_CLIENT_ID: console-ui
+      AUTH_IDP_CLIENT_SECRET: ${TOLO_IDP_CONSOLE_UI_CLIENT_SECRET:?}
+      AUTH_IDP_CONNECTION_CLIENT_ID: observation-connection
+      AUTH_IDP_CONNECTION_CLIENT_SECRET: ${TOLO_IDP_OBSERVATION_CONNECTION_CLIENT_SECRET:?}
+      AUTH_CONNECTION_REDIRECT_URI: ${TOLO_WEB_ORIGIN:?}/api/auth/connection/callback
+      AUTH_IDP_MACHINE_CLIENT_ID: edge-page
+      AUTH_IDP_MACHINE_CLIENT_SECRET: ${TOLO_IDP_EDGE_PAGE_CLIENT_SECRET:?}
+      AUTH_IDP_MACHINE_REDIRECT_URI: ${TOLO_WEB_ORIGIN:?}/api/auth/machine/callback
+      FIREBASE_PROJECT_ID: ${TOLO_FIREBASE_PROJECT_ID:?}
+      FIREBASE_API_KEY: ${TOLO_FIREBASE_API_KEY:?}
+    volumes:
+      - ${TOLO_MODELS_DIR:?}:/app/public/models:ro
+    tmpfs:
+      - /tmp
+    depends_on:
+      web-auth-migrate:
+        condition: service_completed_successfully
+      service-gateway:
+        condition: service_started
+      edge-bridge:
+        condition: service_started
+      tolo-idp:
+        condition: service_started
+
+  # ---------------------------------------------------------------- seed (one-shot, run by deploy.sh)
+  seed:
+    profiles: ["seed"]
+    image: node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+    user: "65532:65532"
+    read_only: true
+    restart: "no"
+    command: ["node", "/etc/tolo/seed/seed.mjs"]
+    environment:
+      GATEWAY_URL: http://service-gateway:8080
+      IDP_URL: http://tolo-idp:8080
+      WEB_ORIGIN: ${TOLO_WEB_ORIGIN:?}
+      IDP_CLIENT_ID: console-ui
+      IDP_CLIENT_SECRET: ${TOLO_IDP_CONSOLE_UI_CLIENT_SECRET:?}
+      IDP_REDIRECT_URI: ${TOLO_WEB_ORIGIN:?}/api/auth/callback/tolo-idp
+      IDP_AUDIENCE: backend-api
+      IDP_RESOURCE_HOST: ${TOLO_RESOURCE_HOST:?}
+      TOLO_TENANT_ID: ${TOLO_TENANT_ID:?}
+      TOLO_EVENT_ID: ${TOLO_EVENT_ID:?}
+      TOLO_OWNER_SUB: ${TOLO_OWNER_SUB:?}
+      IDP_SEED_USERS_FILE: /etc/tolo/idp-seed/users.json
+    volumes:
+      - ${TOLO_SEED_DIR:?}:/etc/tolo/seed:ro
+      - ${TOLO_SECRETS_DIR:?}/seed-users.json:/etc/tolo/idp-seed/users.json:ro
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  alloy-data:
+  nats-data:
+  tenant-management-db-data:
+  graph-authoring-db-data:
+  observation-db-data:
+  operation-db-data:
+  guest-db-data:
+  realtime-db-data:
+  web-auth-db-data:
+  web-auth-migrations:
+  tolo-idp-db-data:
