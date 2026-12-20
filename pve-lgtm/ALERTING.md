@@ -516,7 +516,6 @@ Komodo の API キーは LXC 200 の `/opt/lgtm/.env` に
 | `LgtmAlertRulesLow` (`lgtm-alert-rules-low`) | critical | 10m | ルール数 < 70 | Alerting |
 | `LgtmAlertRulePaused` (`lgtm-alert-rule-paused`) | warning | 10m | paused のルール > 0 | Alerting |
 | `LgtmSilenceCreated` (`lgtm-silence-created`) | warning | 0s | 15 分以内に新しい silence | Alerting |
-| `LgtmSilenceLong` (`lgtm-silence-long`) | warning | 10m | silence が 7 日超 | Alerting |
 
 `config_canary.py` は Grafana の provisioning API からアラートルール、
 コンタクトポイント、通知ポリシー、mute timing、データソース、ダッシュボードを取得し、

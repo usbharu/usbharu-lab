@@ -1,0 +1,7 @@
+apiVersion: 1
+
+# 一度ファイル管理で作られたルールは、ファイルから消すだけでは Grafana に残る。
+# 廃止したルールはここに uid を列挙して削除させる。
+deleteRules:
+- orgId: 1
+  uid: lgtm-silence-long
