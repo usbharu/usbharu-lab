@@ -384,62 +384,7 @@ groups:
     for: 0s
     annotations:
       summary: 新しいサイレンスが作成されました
-      description: メンテナンス用なら期限と理由を確認してください。7 日を超えるサイレンスは LgtmSilenceLong で通知されます。
-      runbook_url: https://github.com/usbharu/usbharu-lab/blob/komodo/pve-lgtm/ALERTING.md#grafana-config
-    labels:
-      severity: warning
-      category: grafana-config
-      issue: '159'
-  - uid: lgtm-silence-long
-    title: LgtmSilenceLong
-    condition: B
-    data:
-    - refId: A
-      relativeTimeRange:
-        from: 600
-        to: 0
-      datasourceUid: mimir
-      model:
-        datasource:
-          type: prometheus
-          uid: mimir
-        editorMode: code
-        expr: lgtm_silence_max_duration_seconds
-        instant: true
-        intervalMs: 1000
-        legendFormat: __auto
-        refId: A
-        range: false
-    - refId: B
-      datasourceUid: __expr__
-      model:
-        conditions:
-        - evaluator:
-            params:
-            - 604800
-            type: gt
-          operator:
-            type: and
-          query:
-            params:
-            - A
-          reducer:
-            type: last
-          type: query
-        datasource:
-          type: __expr__
-          uid: __expr__
-        expression: A
-        intervalMs: 1000
-        maxDataPoints: 43200
-        refId: B
-        type: threshold
-    noDataState: Alerting
-    execErrState: Alerting
-    for: 10m
-    annotations:
-      summary: 7 日を超えるサイレンスがあります
-      description: 長期間のサイレンスは通知を止める抜け道になります。期限を短くし、理由と follow-up を残してください。
+      description: メンテナンス用なら期限と理由を確認してください。不要になったサイレンスは削除します。
       runbook_url: https://github.com/usbharu/usbharu-lab/blob/komodo/pve-lgtm/ALERTING.md#grafana-config
     labels:
       severity: warning
