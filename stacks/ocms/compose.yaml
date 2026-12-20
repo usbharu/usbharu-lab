@@ -278,6 +278,10 @@ services:
     environment:
       DATABASE_URL: postgres://ocms_migrate:${OCMS_MIGRATE_PASSWORD}@192.168.1.253:5434/ocms?sslmode=prefer
       APP_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Configure host ocms.env}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Configure host ocms.env}
+      TRANSFER_DB_PASSWORD: ${TRANSFER_DB_PASSWORD:?Configure host ocms.env}
+      MEDIA_DB_PASSWORD: ${MEDIA_DB_PASSWORD:?Configure host ocms.env}
+      SEARCH_DB_PASSWORD: ${SEARCH_DB_PASSWORD:?Configure host ocms.env}
       MIGRATIONS_DIR: /app/migrations
     mem_limit: 128m
   recommender:
